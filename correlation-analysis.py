@@ -1,102 +1,94 @@
-# correlation_plot.py
-# 必要ライブラリ: pandas, numpy, scipy, matplotlib
-# pip install pandas numpy scipy matplotlib
+# filename: evaluate_correlation.py
+# usage:
+#   python evaluate_correlation.py --csv data.csv --xcol x --ycol y
+#   # 列名が違う場合は --xcol, --ycol を調整してください
 
+import argparse
+import sys
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy import stats
-from pathlib import Path
 
-def evaluate_series(a: pd.Series, b: pd.Series, title: str = "A vs B", savepath: str | None = None):
-    """
-    2本のSeries（同じ長さ・同じ並びを想定）から
-    散布図・回帰直線・回帰式・相関係数を描画する。
-    """
-    df = pd.DataFrame({"A": a, "B": b}).dropna()
+def load_data(csv_path: str, xcol: str, ycol: str) -> pd.DataFrame:
+    df = pd.read_csv(csv_path)
+    if xcol not in df.columns or ycol not in df.columns:
+        raise ValueError(f"指定列が見つかりません。CSVの列: {list(df.columns)}, xcol={xcol}, ycol={ycol}")
+    # 数値化（文字列混在に備える）＆ 欠損除去
+    df = df.copy()
+    df[xcol] = pd.to_numeric(df[xcol], errors="coerce")
+    df[ycol] = pd.to_numeric(df[ycol], errors="coerce")
+    df = df[[xcol, ycol]].dropna()
     if df.empty:
-        raise ValueError("有効なデータがありません（NaN除外後に0件）。")
+        raise ValueError("有効なデータがありません（数値化後に全て欠損となりました）。")
+    return df
 
-    x = df["A"].to_numpy()
-    y = df["B"].to_numpy()
+def compute_stats(df: pd.DataFrame, xcol: str, ycol: str):
+    x = df[xcol].to_numpy()
+    y = df[ycol].to_numpy()
 
-    # Pearson相関
-    r, p = stats.pearsonr(x, y)
+    # 相関係数（Pearson）
+    r = float(np.corrcoef(x, y)[0, 1])
 
-    # 単回帰（最小二乗）
-    lr = stats.linregress(x, y)
-    slope, intercept = lr.slope, lr.intercept
+    # 単回帰（最小二乗：y = a*x + b）
+    a, b = np.polyfit(x, y, 1)  # 傾きa, 切片b
 
-    # 回帰直線用データ
-    x_line = np.linspace(x.min(), x.max(), 200)
-    y_line = slope * x_line + intercept
+    # 中央値
+    x_med = float(np.median(x))
+    y_med = float(np.median(y))
 
-    # RMSE（参考）
-    rmse = np.sqrt(np.mean((y - (slope * x + intercept))**2))
+    return a, b, r, x_med, y_med
 
-    # 図の描画
-    plt.figure(figsize=(6, 5), dpi=120)
-    plt.scatter(x, y, alpha=0.8, label="観測値")
-    plt.plot(x_line, y_line, linewidth=2, label="回帰直線")
-    # 45度の基準線（任意）
-    mn, mx = min(x.min(), y.min()), max(x.max(), y.max())
-    plt.plot([mn, mx], [mn, mx], linestyle="--", linewidth=1, label="y = x")
+def plot_scatter_with_regression(df: pd.DataFrame, xcol: str, ycol: str, a: float, b: float, title: str = None, save_path: str = None):
+    x = df[xcol].to_numpy()
+    y = df[ycol].to_numpy()
 
-    # 注記（回帰式・相関）
-    eq = f"y = {slope:.4g}x + {intercept:.4g}"
-    stats_text = f"Pearson r = {r:.4f} (p = {p:.2e})\nRMSE = {rmse:.4g}\nN = {len(df)}"
-    plt.gca().text(
-        0.02, 0.98,
-        eq + "\n" + stats_text,
-        transform=plt.gca().transAxes,
-        va="top", ha="left",
-        bbox=dict(facecolor="white", alpha=0.8, edgecolor="none")
-    )
+    plt.figure()  # サブプロットは使わず単独プロット
+    plt.scatter(x, y, alpha=0.8)
+    # 回帰直線
+    xs = np.linspace(np.min(x), np.max(x), 200)
+    ys = a * xs + b
+    plt.plot(xs, ys, linewidth=2)
 
-    plt.title(title)
-    plt.xlabel("検査法A")
-    plt.ylabel("検査法B")
-    plt.legend(loc="best")
+    plt.xlabel(xcol)
+    plt.ylabel(ycol)
+    if title:
+        plt.title(title)
+
+    # 図中に回帰式を注記
+    eq = f"y = {a:.4f} x + {b:.4f}"
+    plt.annotate(eq, xy=(0.05, 0.95), xycoords='axes fraction', va='top')
+
     plt.tight_layout()
-
-    if savepath:
-        Path(savepath).parent.mkdir(parents=True, exist_ok=True)
-        plt.savefig(savepath, bbox_inches="tight")
-        print(f"図を保存しました: {savepath}")
-
+    if save_path:
+        plt.savefig(save_path, dpi=200)
     plt.show()
 
-    # コンソールにも主要な数値を出力
-    print(eq)
-    print(f"Pearson r = {r:.6f}, p = {p:.3e}, N = {len(df)}")
-    return {
-        "slope": slope,
-        "intercept": intercept,
-        "r": r,
-        "p": p,
-        "rmse": rmse,
-        "n": len(df),
-    }
+def main():
+    parser = argparse.ArgumentParser(description="CSVからx,yの相関を評価（散布図＋回帰＋相関係数＋中央値）")
+    parser.add_argument("--csv", required=True, help="CSVファイルパス")
+    parser.add_argument("--xcol", default="x", help="x列名（デフォルト: x）")
+    parser.add_argument("--ycol", default="y", help="y列名（デフォルト: y）")
+    parser.add_argument("--savefig", default=None, help="図の保存先（例: output.png）。指定しなければ保存しません。")
+    args = parser.parse_args()
 
-def evaluate_from_csv(csv_path: str, col_a: str, col_b: str, title: str | None = None, savepath: str | None = None):
-    """
-    CSVファイルから列名を指定して読み込み、上記evaluate_seriesを実行。
-    例:
-        evaluate_from_csv("data.csv", col_a="MethodA", col_b="MethodB",
-                          title="MethodA vs MethodB", savepath="output/corr_plot.png")
-    """
-    df = pd.read_csv(csv_path)
-    if col_a not in df.columns or col_b not in df.columns:
-        raise ValueError(f"指定列が見つかりません: {col_a=}, {col_b=}. 取得列: {list(df.columns)}")
-    return evaluate_series(df[col_a], df[col_b], title or f"{col_a} vs {col_b}", savepath)
+    try:
+        df = load_data(args.csv, args.xcol, args.ycol)
+        a, b, r, x_med, y_med = compute_stats(df, args.xcol, args.ycol)
+
+        # 結果の表示
+        print("=== 相関評価結果 ===")
+        print(f"対象データ数 n = {len(df)}")
+        print(f"回帰式: y = {a:.6f} x + {b:.6f}")
+        print(f"相関係数 (Pearson r): {r:.6f}")
+        print(f"{args.xcol} の中央値: {x_med:.6f}")
+        print(f"{args.ycol} の中央値: {y_med:.6f}")
+
+        title = f"{args.xcol} vs {args.ycol}  |  r={r:.3f}"
+        plot_scatter_with_regression(df, args.xcol, args.ycol, a, b, title=title, save_path=args.savefig)
+
+    except Exception as e:
+        print(f"[エラー] {e}", file=sys.stderr)
+        sys.exit(1)
 
 if __name__ == "__main__":
-    # --- 使い方例 ---
-    # 1) CSVから:
-    # evaluate_from_csv("data.csv", "A", "B", title="A vs B", savepath="output/a_vs_b.png")
-
-    # 2) Seriesを直接渡す（s系列での利用想定）:
-    # sA = pd.read_csv("data.csv")["A"]
-    # sB = pd.read_csv("data.csv")["B"]
-    # evaluate_series(sA, sB, title="A vs B (Series)", savepath=None)
-    pass
+    main()
